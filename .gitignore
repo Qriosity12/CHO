@@ -1,5 +1,6 @@
 # Python
 venv/
+.conda/
 __pycache__/
 *.pyc
 *.pyo
@@ -21,6 +22,7 @@ Thumbs.db
 # Runtime data and generated outputs
 api/uploads/
 api/results/
+api/comparison_studies/
 api/tasks/
 api/workspace/
 api/workflow_output/

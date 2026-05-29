@@ -1,12 +1,12 @@
 <template>
-  <div id="app" class="app-container">
+  <div id="app" class="app-container" :class="{ 'comparison-first-app': !showLegacyWorkflow && !useV2, 'v2-app': useV2 }">
     <!-- 顶部标题栏 -->
     <header class="app-header">
       <div class="header-left">
         <el-icon :size="28"><Operation /></el-icon>
         <h1>CHO细胞培养优化系统</h1>
       </div>
-      <div class="header-status">
+      <div class="header-status" v-if="!useV2">
         <div class="status-dot" :class="{ active: !!currentDataset }">
           <el-icon><Upload /></el-icon> 数据
         </div>
@@ -20,17 +20,30 @@
         </div>
       </div>
       <div class="header-right">
-        <el-button @click="resetWorkflow" type="danger" plain size="small">
-          <el-icon><RefreshLeft /></el-icon>
-          重置
+        <el-button @click="useV2 = !useV2" type="success" size="small">
+          <el-icon><DataAnalysis /></el-icon>
+          {{ useV2 ? '旧版界面' : '策略工作台 (新版)' }}
         </el-button>
+        <template v-if="!useV2">
+          <el-button @click="showLegacyWorkflow = !showLegacyWorkflow" type="primary" plain size="small">
+            <el-icon><Operation /></el-icon>
+            {{ showLegacyWorkflow ? '专注对比' : '训练面板' }}
+          </el-button>
+          <el-button @click="resetWorkflow" type="danger" plain size="small">
+            <el-icon><RefreshLeft /></el-icon>
+            重置
+          </el-button>
+        </template>
       </div>
     </header>
 
-    <!-- 主内容区 -->
-    <main class="main-layout">
+    <!-- 新版：策略工作台（TiterStrip） -->
+    <StrategyLab v-if="useV2" class="v2-mount" />
+
+    <!-- 主内容区（旧版） -->
+    <main v-else class="main-layout">
       <!-- 上半区：左侧（数据上传 + 模型配置）+ 右侧空白 -->
-      <div class="top-row">
+      <div v-if="showLegacyWorkflow" class="top-row">
         <!-- 左侧列：数据上传 + 模型配置垂直排列 -->
         <div class="left-col">
           <!-- 数据上传 -->
@@ -86,8 +99,26 @@
         </section>
       </div>
 
+      <div class="comparison-row" :class="{ 'comparison-row-primary': !showLegacyWorkflow }">
+        <section class="grid-card comparison-section">
+          <div class="card-header">
+            <div class="header-title">
+              <el-icon><DataAnalysis /></el-icon>
+              <span>多组对比预测</span>
+            </div>
+            <div class="header-actions-right">
+              <el-tag type="info" size="small">NK / CIK / NKT / DC / DC-CIK</el-tag>
+              <el-tag v-if="trainingResults" type="success" size="small">可复用已训练模型</el-tag>
+            </div>
+          </div>
+          <div class="card-body comparison-body">
+            <MultiGroupComparison :training-results="trainingResults" />
+          </div>
+        </section>
+      </div>
+
       <!-- 下半区：结果分析 -->
-      <div class="bottom-row">
+      <div v-if="showLegacyWorkflow" class="bottom-row">
         <section class="grid-card result-section">
           <div class="card-header">
             <div class="header-title">
@@ -104,7 +135,7 @@
         </section>
       </div>
 
-      <div v-if="trainingResults" class="inspector-page-row">
+      <div v-if="showLegacyWorkflow && trainingResults" class="inspector-page-row">
         <section class="grid-card inspector-page-section">
           <div class="card-header">
             <div class="header-title">
@@ -129,14 +160,18 @@ import ModelConfig from './components/ModelConfig.vue'
 import ResultAnalysis from './components/ResultAnalysis.vue'
 import ExperimentTimeline from './components/ExperimentTimeline.vue'
 import ModelInspector from './components/ModelInspector.vue'
+import MultiGroupComparison from './components/MultiGroupComparison.vue'
+import StrategyLab from './v2/StrategyLab.vue'
 import axios from 'axios'
 
+const useV2 = ref(true)
 const currentDataset = ref(null)
 const modelConfig = ref(null)
 const trainingResults = ref(null)
 const activeTaskId = ref(null)
 const isTraining = ref(false)
 const inspectorKey = ref(0)
+const showLegacyWorkflow = ref(false)
 let trainingPollTimer = null
 
 const handleDataUploaded = (dataset) => {
@@ -262,6 +297,25 @@ const resetWorkflow = async () => {
   font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
+.comparison-first-app {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.v2-app {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+.v2-mount {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f1f5f9;
+}
+
 /* ===== 顶部标题栏 ===== */
 .app-header {
   display: flex;
@@ -323,6 +377,9 @@ const resetWorkflow = async () => {
 
 .header-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ===== 主布局 ===== */
@@ -334,6 +391,13 @@ const resetWorkflow = async () => {
   padding: 12px;
   overflow: visible;
   min-height: 0;
+}
+
+.comparison-first-app .main-layout {
+  height: calc(100vh - 52px);
+  padding: 10px;
+  gap: 0;
+  overflow: hidden;
 }
 
 /* 上半行：左侧列 + 右侧空白 */
@@ -384,6 +448,34 @@ const resetWorkflow = async () => {
 .bottom-row {
   display: flex;
   min-height: 780px;
+}
+
+.comparison-row {
+  display: flex;
+  min-height: 760px;
+}
+
+.comparison-row-primary {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.comparison-section {
+  width: 100%;
+}
+
+.comparison-row-primary .comparison-section {
+  height: 100%;
+}
+
+.comparison-body {
+  overflow-y: auto;
+}
+
+.comparison-row-primary .comparison-body {
+  overflow: hidden;
+  padding: 8px;
 }
 
 .inspector-page-row {
