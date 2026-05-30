@@ -436,14 +436,14 @@ def _mc_band(state0: Dict[str, float], events: Dict[int, Dict[str, float]], mod:
     per_day: List[List[float]] = [[] for _ in range(horizon + 1)]
     for _ in range(n):
         p = _mech_params(mod)
-        p["mu_max"] *= max(0.55, 1.0 + rng.gauss(0, 0.12))
-        p["kd"] *= max(0.4, 1.0 + rng.gauss(0, 0.22))
-        p["Yx_glc"] *= max(0.6, 1.0 + rng.gauss(0, 0.15))
-        p["beta"] *= max(0.6, 1.0 + rng.gauss(0, 0.14))
-        p["alpha"] *= max(0.6, 1.0 + rng.gauss(0, 0.14))
-        p["Glc_switch"] *= max(0.5, 1.0 + rng.gauss(0, 0.2))
+        p["mu_max"] *= max(0.7, 1.0 + rng.gauss(0, 0.06))
+        p["kd"] *= max(0.5, 1.0 + rng.gauss(0, 0.11))
+        p["Yx_glc"] *= max(0.7, 1.0 + rng.gauss(0, 0.08))
+        p["beta"] *= max(0.7, 1.0 + rng.gauss(0, 0.07))
+        p["alpha"] *= max(0.7, 1.0 + rng.gauss(0, 0.07))
+        p["Glc_switch"] *= max(0.6, 1.0 + rng.gauss(0, 0.10))
         s0 = dict(state0)
-        s0["VCD"] *= max(0.6, 1.0 + rng.gauss(0, 0.10))
+        s0["VCD"] *= max(0.7, 1.0 + rng.gauss(0, 0.06))
         traj = _simulate_mech(s0, events, horizon, p)
         for d, st in enumerate(traj):
             per_day[d].append(st["Titer"])
