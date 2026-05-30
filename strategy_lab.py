@@ -337,25 +337,144 @@ def _dominates(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return ge and gt
 
 
+# ============================================================================
+# Mechanistic fed-batch model (Round 3): Monod multi-substrate growth + viable/
+# dead cell balance + lactate metabolic shift + Luedeking-Piret titer (IVCD-
+# driven, stationary-phase weighted) + Monte-Carlo percentile uncertainty band.
+# Lightweight explicit-Euler (sub-daily dt), literature-grounded defaults.
+# ============================================================================
+
+import random as _random
+
+MECH = dict(
+    mu_max=0.95, K_glc=0.6, K_gln=0.12, KI_lac=45.0, KI_amm=6.0, tau_lag=0.7,
+    kd=0.30, KD_lac=11.0, KD_amm=6.5, KD_glc=0.6, k_lys=0.5,
+    Yx_glc=2.6, Yx_gln=8.0, m_glc=0.035, m_gln=0.012,
+    Y_lac_glc=1.6, qlac_max=0.20, K_lac=2.0, Glc_switch=1.3, s_sw=4.0,
+    Y_amm_gln=0.55, k_deg=0.08,
+    alpha=1.2, beta=4.4, Xmax_factor=1.25,
+)
+
+
+def _mech_params(mod: Dict[str, float]) -> Dict[str, float]:
+    p = dict(MECH)
+    p["mu_max"] *= mod["growth_modifier"]
+    p["alpha"] *= mod["response_modifier"]
+    p["beta"] *= mod["response_modifier"]
+    p["Xmax"] = mod["carrying_capacity"] * MECH["Xmax_factor"]
+    return p
+
+
+def _apply_feed(st: Dict[str, float], ctrl: Dict[str, float]) -> None:
+    """Bolus + media exchange at the start of a day (mirrors legacy feed magnitudes)."""
+    exch = _clip(ctrl.get("media_exchange_pct", 0.0), 0.0, 80.0) / 100.0
+    st["Glc"] = st["Glc"] * (1 - exch) + 8.0 * exch + ctrl.get("Feed_Glc", 0.0) * 4.2
+    st["Gln"] = st["Gln"] * (1 - exch) + 3.0 * exch + ctrl.get("Feed_Gln", 0.0) * 3.0
+    st["Amm"] *= (1 - exch * 0.75)
+    st["Lac"] *= (1 - exch * 0.75)
+
+
+def _mech_substep(st: Dict[str, float], p: Dict[str, float], dt: float) -> None:
+    Xv, Xd = st["Xv"], st["Xd"]
+    Glc, Gln, Lac, Amm = st["Glc"], st["Gln"], st["Lac"], st["Amm"]
+    lag = 1.0 - math.exp(-st["t"] / p["tau_lag"])
+    mu = (p["mu_max"] * Glc / (p["K_glc"] + Glc) * Gln / (p["K_gln"] + Gln)
+          * p["KI_lac"] / (p["KI_lac"] + Lac) * p["KI_amm"] / (p["KI_amm"] + Amm)
+          * lag * max(0.0, 1.0 - Xv / p["Xmax"]))
+    mu_d = p["kd"] * (Lac / (p["KD_lac"] + Lac)) * (Amm / (p["KD_amm"] + Amm)) * (p["KD_glc"] / (p["KD_glc"] + Glc))
+    q_glc = mu / p["Yx_glc"] + p["m_glc"]
+    q_gln = mu / p["Yx_gln"] + p["m_gln"]
+    shift = 1.0 / (1.0 + math.exp(p["s_sw"] * (Glc - p["Glc_switch"])))  # ->1 = lactate-consuming
+    q_lac = p["Y_lac_glc"] * q_glc * (1 - shift) - p["qlac_max"] * shift * (Lac / (p["K_lac"] + Lac))
+    q_amm = p["Y_amm_gln"] * q_gln
+    qP = p["alpha"] * mu + p["beta"]
+    st["Xv"] = max(0.0, Xv + (mu - mu_d) * Xv * dt)
+    st["Xd"] = max(0.0, Xd + (mu_d * Xv - p["k_lys"] * Xd) * dt)
+    st["Glc"] = max(0.0, Glc - q_glc * Xv * dt)
+    st["Gln"] = max(0.0, Gln - q_gln * Xv * dt - p["k_deg"] * Gln * dt)
+    st["Lac"] = max(0.0, Lac + q_lac * Xv * dt)
+    st["Amm"] = max(0.0, Amm + q_amm * Xv * dt + p["k_deg"] * Gln * dt)
+    st["Titer"] = max(0.0, st["Titer"] + qP * Xv * dt)
+    st["IVCD"] += Xv * dt
+    st["t"] += dt
+
+
+def _mech_snapshot(arm_like, day: int, st: Dict[str, float]) -> Dict[str, float]:
+    return {"VCD": st["Xv"], "Glc": st["Glc"], "Gln": st["Gln"], "Amm": st["Amm"],
+            "Lac": st["Lac"], "Titer": st["Titer"], "DCD": st["Xd"],
+            "Lysed": 0.0, "viability": st["Xv"] / (st["Xv"] + st["Xd"] + 1e-9)}
+
+
+def _simulate_mech(state0: Dict[str, float], events: Dict[int, Dict[str, float]], horizon: int, p: Dict[str, float], substeps: int = 4) -> List[Dict[str, float]]:
+    st = {"Xv": state0["VCD"], "Xd": state0.get("DCD", 0.04), "Glc": state0["Glc"], "Gln": state0["Gln"],
+          "Lac": state0["Lac"], "Amm": state0["Amm"], "Titer": state0["Titer"], "IVCD": 0.0, "t": 0.0}
+    out = [_mech_snapshot(None, 0, st)]
+    dt = 1.0 / substeps
+    for day in range(horizon):
+        _apply_feed(st, events.get(day, {}))
+        for _ in range(substeps):
+            _mech_substep(st, p, dt)
+        out.append(_mech_snapshot(None, day + 1, st))
+    return out
+
+
+def _pcts(vals: List[float]) -> Dict[str, float]:
+    xs = sorted(vals)
+    n = len(xs)
+    def q(pp):
+        if n == 1:
+            return xs[0]
+        idx = pp * (n - 1)
+        lo = int(math.floor(idx)); hi = min(lo + 1, n - 1)
+        return xs[lo] + (xs[hi] - xs[lo]) * (idx - lo)
+    return {"p10": q(0.10), "p25": q(0.25), "p50": q(0.50), "p75": q(0.75), "p90": q(0.90)}
+
+
+def _mc_band(state0: Dict[str, float], events: Dict[int, Dict[str, float]], mod: Dict[str, float], horizon: int, n: int = 140) -> List[Dict[str, float]]:
+    """Monte-Carlo over plausible parameters -> per-day titer percentiles (calibrated, fans over horizon)."""
+    rng = _random.Random(20260530)
+    per_day: List[List[float]] = [[] for _ in range(horizon + 1)]
+    for _ in range(n):
+        p = _mech_params(mod)
+        p["mu_max"] *= max(0.55, 1.0 + rng.gauss(0, 0.12))
+        p["kd"] *= max(0.4, 1.0 + rng.gauss(0, 0.22))
+        p["Yx_glc"] *= max(0.6, 1.0 + rng.gauss(0, 0.15))
+        p["beta"] *= max(0.6, 1.0 + rng.gauss(0, 0.14))
+        p["alpha"] *= max(0.6, 1.0 + rng.gauss(0, 0.14))
+        p["Glc_switch"] *= max(0.5, 1.0 + rng.gauss(0, 0.2))
+        s0 = dict(state0)
+        s0["VCD"] *= max(0.6, 1.0 + rng.gauss(0, 0.10))
+        traj = _simulate_mech(s0, events, horizon, p)
+        for d, st in enumerate(traj):
+            per_day[d].append(st["Titer"])
+    return [_pcts(v) for v in per_day]
+
+
 def _build_strategy_result(s: StrategyIn, horizon: int, req: CompareRequest, trained=None) -> Dict[str, Any]:
     mod = _modifiers(s)
     state0 = _initial_state(s)
     events = _events_by_day(s.feed_events, horizon)
-    step_fn = _make_trained_step(trained, s) if trained else _step
-    traj = _simulate(state0, events, mod, horizon, step_fn)
-    band = _ensemble_titer(state0, events, mod, horizon, step_fn)
+    if trained:
+        step_fn = _make_trained_step(trained, s)
+        traj = _simulate(state0, events, mod, horizon, step_fn)
+        band = [_pcts(v) for v in _ensemble_titer(state0, events, mod, horizon, step_fn)]
+    else:
+        traj = _simulate_mech(state0, events, horizon, _mech_params(mod))
+        band = _mc_band(state0, events, mod, horizon)
 
     # daily trajectory points with per-day confidence band + dual-tone gain + stress + feed marks
     points: List[Dict[str, Any]] = []
     prev_titer = 0.0
     for d, st in enumerate(traj):
-        ens = band[d]
+        bd = band[d]
         ev = events.get(d, {})
         points.append({
             "day": d,
             "titer": round(st["Titer"], 2),
-            "titer_lo": round(min(ens), 2),
-            "titer_hi": round(max(ens), 2),
+            "titer_lo": round(bd["p10"], 2),
+            "titer_hi": round(bd["p90"], 2),
+            "titer_q1": round(bd["p25"], 2),
+            "titer_q3": round(bd["p75"], 2),
             "titer_gain": round(max(0.0, st["Titer"] - prev_titer), 2),
             "VCD": round(st["VCD"], 3), "Glc": round(st["Glc"], 3), "Gln": round(st["Gln"], 3),
             "Amm": round(st["Amm"], 3), "Lac": round(st["Lac"], 3), "DCD": round(st["DCD"], 3),
@@ -406,8 +525,8 @@ def _build_strategy_result(s: StrategyIn, horizon: int, req: CompareRequest, tra
         violations.append(f"补料负荷 {feed_load:.2f} > 上限 {req.max_feed_load:.2f}")
     constraint_pass = len(violations) == 0
 
-    # per-day confidence: relative final band width -> score & grade
-    final_width = max(band[-1]) - min(band[-1])
+    # per-day confidence: relative final band width (p10..p90) -> score & grade
+    final_width = band[-1]["p90"] - band[-1]["p10"]
     width_ratio = final_width / max(final_titer, 1e-6)
     confidence = round(_clip(1.0 - width_ratio * 1.8, 0.40, 0.97), 3)
     grade = "高" if confidence >= 0.78 else ("中" if confidence >= 0.6 else "低")
@@ -525,12 +644,12 @@ async def compare(req: CompareRequest) -> Dict[str, Any]:
         "ranking": ranking,
         "best_id": best_id,
         "meta": {
-            "prediction_mode": "trained_model_v2" if trained else "rule_based_v2",
+            "prediction_mode": "trained_model_v2" if trained else "mechanistic_v3",
             "trained_requested": bool(req.use_trained_model),
             "trained_used": bool(trained),
             "horizon_days": horizon,
             "note": ("已复用训练好的动态模型 + 扰动集成置信区间。" if trained
-                     else ("请求了训练模型但当前没有可用模型，已回退到规则动力学预测。" if req.use_trained_model
-                           else "规则动力学预测 + 扰动集成置信区间；如需更高精度可在训练后勾选使用训练模型。")),
+                     else ("请求了训练模型但当前没有可用模型，已回退到机理模型。" if req.use_trained_model
+                           else "机理模型：Monod 多底物生长 + 活/死细胞平衡 + 乳酸代谢切换 + Luedeking-Piret(IVCD)产量 + 蒙特卡洛分位置信带。")),
         },
     }

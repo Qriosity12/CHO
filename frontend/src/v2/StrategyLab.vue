@@ -10,7 +10,7 @@
         <span class="div" :class="{ tie: !result.divergence_day }">
           {{ result.divergence_day ? `两强在 D${result.divergence_day} 后可区分` : '两强到收获仍重叠 · 建议加重复' }}
         </span>
-        <span class="mode">{{ result.meta.trained_used ? '训练模型' : '规则预测' }}</span>
+        <span class="mode">{{ result.meta.trained_used ? '训练模型' : '机理模型' }}</span>
       </div>
       <div class="tl-left muted" v-else>{{ loading ? '预测计算中…' : '加载中…' }}</div>
 

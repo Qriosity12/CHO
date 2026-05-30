@@ -238,7 +238,7 @@ function drawRow(root, s, i, ctx) {
     // graded confidence band — outer (light) + inner ~50% (darker)
     const outerArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.titer_lo)).y1((p) => y(p.titer_hi)).curve(d3.curveMonotoneX)
     g.append('path').datum(traj).attr('d', outerArea).attr('fill', color).attr('opacity', 0.12)
-    const innerPts = traj.map((p) => ({ day: p.day, lo: p.titer - 0.5 * (p.titer - p.titer_lo), hi: p.titer + 0.5 * (p.titer_hi - p.titer) }))
+    const innerPts = traj.map((p) => ({ day: p.day, lo: p.titer_q1 != null ? p.titer_q1 : p.titer - 0.5 * (p.titer - p.titer_lo), hi: p.titer_q3 != null ? p.titer_q3 : p.titer + 0.5 * (p.titer_hi - p.titer) }))
     const innerArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.lo)).y1((p) => y(p.hi)).curve(d3.curveMonotoneX)
     g.append('path').datum(innerPts).attr('d', innerArea).attr('fill', color).attr('opacity', 0.20)
     const lineLo = d3.line().x((p) => x(p.day)).y((p) => y(p.titer_lo)).curve(d3.curveMonotoneX)
