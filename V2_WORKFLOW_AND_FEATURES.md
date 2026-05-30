@@ -142,3 +142,15 @@ cd frontend && npm run dev      # http://localhost:5173
 ```
 
 主要文件：后端 `strategy_lab.py`（挂载到 `app.py`，仅加一行 `include_router`）；前端 `frontend/src/v2/*`；入口 `frontend/src/App.vue`（`useV2` 默认开启）。旧版组件与逻辑全部保留、未删除，仅置于「旧版界面」之后。
+
+---
+
+## 7. 迭代记录（参照 TVCG / 生物过程文献的精炼）
+
+围绕「让主对比视图更有洞察、不 naive」与「模型设计」，分轮精炼（均已构建验证并提交到 `zixin`）：
+
+- **R1 · 对比洞察**：同步对比游标 + 当日排名读数（各组 Titer±CI、Δ vs 领先、前二是否可区分）；领先反超标记；生长相带背景（迟滞/对数/平台，由 VCD 增速分段）；目标 Titer 线；选中策略 ghost 叠加；代谢阈值事件 glyph；自动洞察条。依据 Gleicher 对比三范式（并置/叠加/显式编码）+ index/bump chart + 数据驱动标注（Contextifier / Temporal Summary Images）。
+- **R2 · 显式差异 + 渐变带**：「对比基准」开关 → Δ vs 基准模式（绿=更优/红=更差、0 线锚定、差异置信带 `±1.96·√(se₁²+se₂²)` 不含 0 即显著）；绝对模式置信带改为渐变嵌套带，避免硬边「容器误读」。依据 Gleicher 显式编码 + Correll & Gleicher《Error Bars Considered Harmful》。
+- **R3 · 机理模型 + 分位带**：见 §3.2；用机理模型替换 naive 规则模型，置信带改为蒙特卡洛逐日分位。依据 CHO 建模文献（Monod / Luedeking-Piret / 乳酸切换 / 活死平衡）+ 不确定性可视化（嵌套分位优于 min/max；预测带应随时程发散）。
+
+> 设计论点（可写进 paper）：TiterStrip 默认是 superposition（看趋势形状），通过共享天数轴协调 explicit-encoding 的差异/排名/显著性，并用 focus-day 游标在叠加与显式之间架桥 —— Gleicher 框架中「混合对比设计」的实例化；预测与不确定性由机理模型 + 蒙特卡洛分位带支撑。
