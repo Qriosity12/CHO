@@ -15,6 +15,16 @@
       <span class="lg curtain-lg"><i class="sw curtain"></i>可区分起始日</span>
       <span class="lg" v-if="goal>0"><i class="sw goal"></i>目标Titer</span>
     </div>
+    <!-- comparison-basis control (Gleicher: superposition vs explicit difference) -->
+    <div class="ts-controls">
+      <span class="cl">对比基准</span>
+      <div class="seg">
+        <button :class="{ on: !deltaMode }" @click="deltaMode = false">绝对值</button>
+        <button :class="{ on: deltaMode }" @click="deltaMode = true">Δ vs 基准</button>
+      </div>
+      <span class="ch" v-if="deltaMode">基准 = <b>{{ refName }}</b> · 绿=更优 / 红=更差 · 灰带=差异置信区间(不含0则显著)</span>
+      <span class="ch" v-else>叠加视图看形状；切到 Δ 看精确差异与显著性</span>
+    </div>
     <!-- auto-generated insights -->
     <div class="ts-insights" v-if="insights.length">
       <span v-for="(it, i) in insights" :key="i" class="ins" :class="it.kind">{{ it.text }}</span>
@@ -54,6 +64,8 @@ const svg = ref(null)
 const tip = reactive({ show: false, x: 0, y: 0, html: '' })
 const cur = reactive({ show: false, x: 0, y: 0, day: 0, rows: [], distinct: true })
 const insights = ref([])
+const deltaMode = ref(false)
+const refName = ref('')
 
 const M = { top: 60, left: 200, right: 148, bottom: 18 }
 const ROW_H = 98
@@ -69,12 +81,13 @@ let cctx = null        // { x, days, horizon, plotTop, plotBot, maxTiter }
 let ro = null
 onMounted(() => {
   ensureGlyphStyles()
+  if (typeof window !== 'undefined' && window.location.search.includes('delta')) deltaMode.value = true
   ro = new ResizeObserver(() => render())
   ro.observe(wrap.value)
   render()
 })
 onBeforeUnmount(() => { if (ro) ro.disconnect() })
-watch(() => [props.data, props.selectedId, props.editId, props.goal], () => nextTick(render), { deep: true })
+watch(() => [props.data, props.selectedId, props.editId, props.goal, deltaMode.value], () => nextTick(render), { deep: true })
 
 function orderedStrategies() {
   if (!props.data) return []
@@ -140,12 +153,20 @@ function render() {
   // ---- leader-change (overtake) markers ----
   const changes = drawLeaderChanges(root, strategies, days, x, plotTop, plotBot)
 
+  // ---- difference-mode baseline (Gleicher explicit encoding) ----
+  const ref = strategies.find((s) => s.id === props.selectedId) || strategies.find((s) => s.id === props.data.best_id) || strategies[0]
+  refName.value = ref ? ref.name : ''
+  let deltaMax = 1
+  if (deltaMode.value && ref) {
+    deltaMax = (d3.max(strategies, (s) => d3.max(s.trajectory, (p, d) => Math.abs(p.titer - ref.trajectory[d].titer))) || 1) * 1.15
+  }
+
   // ---- rows ----
-  const ctx = { x, yMax, plotL, plotR, horizon, maxTiter, W, days }
+  const ctx = { x, yMax, plotL, plotR, horizon, maxTiter, W, days, deltaMode: deltaMode.value, ref, deltaMax }
   strategies.forEach((s, i) => drawRow(root, s, i, ctx))
 
-  // ---- pinned strategy ghost overlay (superposition comparison) ----
-  drawGhostOverlay(root, strategies, x)
+  // ---- pinned strategy ghost overlay (only in absolute mode) ----
+  if (!deltaMode.value) drawGhostOverlay(root, strategies, x)
 
   // ---- cursor layer (topmost) + context ----
   cursorLayer = root.append('g').attr('class', 'ts-cursor').style('pointer-events', 'none')
@@ -196,50 +217,58 @@ function drawRow(root, s, i, ctx) {
   const spineTop = rowTop + SPINE_PAD
   const base = spineTop + SPINE_H
   const y = d3.scaleLinear().domain([0, yMax]).range([base, spineTop])
+  const yD = d3.scaleLinear().domain([-ctx.deltaMax, ctx.deltaMax]).range([base, spineTop])
+  const dval = (p) => p.titer - (ctx.ref ? ctx.ref.trajectory[p.day].titer : 0)
+  const yv = ctx.deltaMode ? (p) => yD(dval(p)) : (p) => y(p.titer)
   const color = s.color || '#2563eb'
   const isSel = s.id === props.selectedId
   const isEdit = s.id === props.editId
   const m = s.metrics
   const traj = s.trajectory
-  layouts.push({ s, rowTop, y, base })
+  layouts.push({ s, rowTop, y, base, yv })
 
   const g = root.append('g').attr('class', 'ts-row').attr('data-id', s.id)
   g.append('rect').attr('x', 4).attr('y', rowTop).attr('width', W - 8).attr('height', ROW_H - 6).attr('rx', 8)
     .attr('fill', isSel ? color : '#ffffff').attr('fill-opacity', isSel ? 0.05 : 0)
     .attr('stroke', isEdit ? '#f59e0b' : (isSel ? color : '#eef2f7')).attr('stroke-width', isEdit ? 2 : 1).attr('stroke-dasharray', isEdit ? '5 3' : null)
 
-  // confidence band
-  const bandArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.titer_lo)).y1((p) => y(p.titer_hi)).curve(d3.curveMonotoneX)
-  g.append('path').datum(traj).attr('d', bandArea).attr('fill', color).attr('opacity', 0.18)
-  const lineLo = d3.line().x((p) => x(p.day)).y((p) => y(p.titer_lo)).curve(d3.curveMonotoneX)
-  const lineHi = d3.line().x((p) => x(p.day)).y((p) => y(p.titer_hi)).curve(d3.curveMonotoneX)
-  g.append('path').datum(traj).attr('d', lineLo).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 0.8).attr('opacity', 0.4).attr('stroke-dasharray', '3 2')
-  g.append('path').datum(traj).attr('d', lineHi).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 0.8).attr('opacity', 0.4).attr('stroke-dasharray', '3 2')
+  if (ctx.deltaMode) {
+    drawDelta(g, s, traj, ctx, { yD, base, spineTop, plotL, plotR, x })
+  } else {
+    // graded confidence band — outer (light) + inner ~50% (darker)
+    const outerArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.titer_lo)).y1((p) => y(p.titer_hi)).curve(d3.curveMonotoneX)
+    g.append('path').datum(traj).attr('d', outerArea).attr('fill', color).attr('opacity', 0.12)
+    const innerPts = traj.map((p) => ({ day: p.day, lo: p.titer - 0.5 * (p.titer - p.titer_lo), hi: p.titer + 0.5 * (p.titer_hi - p.titer) }))
+    const innerArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.lo)).y1((p) => y(p.hi)).curve(d3.curveMonotoneX)
+    g.append('path').datum(innerPts).attr('d', innerArea).attr('fill', color).attr('opacity', 0.20)
+    const lineLo = d3.line().x((p) => x(p.day)).y((p) => y(p.titer_lo)).curve(d3.curveMonotoneX)
+    const lineHi = d3.line().x((p) => x(p.day)).y((p) => y(p.titer_hi)).curve(d3.curveMonotoneX)
+    g.append('path').datum(traj).attr('d', lineLo).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 0.8).attr('opacity', 0.4).attr('stroke-dasharray', '3 2')
+    g.append('path').datum(traj).attr('d', lineHi).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 0.8).attr('opacity', 0.4).attr('stroke-dasharray', '3 2')
 
-  // dual-tone cumulative fill
-  const withPrev = traj.map((p, k) => ({ ...p, prev: k === 0 ? 0 : traj[k - 1].titer }))
-  const darkArea = d3.area().x((p) => x(p.day)).y0(base).y1((p) => y(p.prev)).curve(d3.curveMonotoneX)
-  const lightArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.prev)).y1((p) => y(p.titer)).curve(d3.curveMonotoneX)
-  g.append('path').datum(withPrev).attr('d', darkArea).attr('fill', color).attr('opacity', 0.34)
-  g.append('path').datum(withPrev).attr('d', lightArea).attr('fill', color).attr('opacity', 0.72)
-  const prevLine = d3.line().x((p) => x(p.day)).y((p) => y(p.prev)).curve(d3.curveMonotoneX)
-  g.append('path').datum(withPrev).attr('d', prevLine).attr('fill', 'none').attr('stroke', '#ffffff').attr('stroke-width', 0.7).attr('opacity', 0.5)
+    // dual-tone cumulative fill
+    const withPrev = traj.map((p, k) => ({ ...p, prev: k === 0 ? 0 : traj[k - 1].titer }))
+    const darkArea = d3.area().x((p) => x(p.day)).y0(base).y1((p) => y(p.prev)).curve(d3.curveMonotoneX)
+    const lightArea = d3.area().x((p) => x(p.day)).y0((p) => y(p.prev)).y1((p) => y(p.titer)).curve(d3.curveMonotoneX)
+    g.append('path').datum(withPrev).attr('d', darkArea).attr('fill', color).attr('opacity', 0.34)
+    g.append('path').datum(withPrev).attr('d', lightArea).attr('fill', color).attr('opacity', 0.72)
+    const prevLine = d3.line().x((p) => x(p.day)).y((p) => y(p.prev)).curve(d3.curveMonotoneX)
+    g.append('path').datum(withPrev).attr('d', prevLine).attr('fill', 'none').attr('stroke', '#ffffff').attr('stroke-width', 0.7).attr('opacity', 0.5)
 
-  // target titer line
-  if (props.goal > 0 && props.goal <= yMax) {
-    g.append('line').attr('x1', plotL).attr('x2', plotR).attr('y1', y(props.goal)).attr('y2', y(props.goal)).attr('stroke', '#ef4444').attr('stroke-width', 0.9).attr('stroke-dasharray', '6 3').attr('opacity', 0.5)
-    if (i === 0) g.append('text').attr('x', plotR - 2).attr('y', y(props.goal) - 3).attr('text-anchor', 'end').attr('class', 'ts-goal-lab').text(`目标 ${props.goal}`)
+    // target titer line
+    if (props.goal > 0 && props.goal <= yMax) {
+      g.append('line').attr('x1', plotL).attr('x2', plotR).attr('y1', y(props.goal)).attr('y2', y(props.goal)).attr('stroke', '#ef4444').attr('stroke-width', 0.9).attr('stroke-dasharray', '6 3').attr('opacity', 0.5)
+      if (i === 0) g.append('text').attr('x', plotR - 2).attr('y', y(props.goal) - 3).attr('text-anchor', 'end').attr('class', 'ts-goal-lab').text(`目标 ${props.goal}`)
+    }
+    // "before" overlay (what-if)
+    if (s.before && s.before.length) {
+      const beforeLine = d3.line().x((p) => x(p.day)).y((p) => y(p.titer)).curve(d3.curveMonotoneX)
+      g.append('path').datum(s.before).attr('d', beforeLine).attr('fill', 'none').attr('stroke', '#64748b').attr('stroke-width', 1.4).attr('stroke-dasharray', '5 4').attr('opacity', 0.7)
+    }
+    // spine
+    const spine = d3.line().x((p) => x(p.day)).y((p) => y(p.titer)).curve(d3.curveMonotoneX)
+    g.append('path').datum(traj).attr('d', spine).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2.4).attr('opacity', 0.5 + 0.5 * (m.confidence || 0.7)).attr('stroke-linecap', 'round')
   }
-
-  // "before" overlay (what-if)
-  if (s.before && s.before.length) {
-    const beforeLine = d3.line().x((p) => x(p.day)).y((p) => y(p.titer)).curve(d3.curveMonotoneX)
-    g.append('path').datum(s.before).attr('d', beforeLine).attr('fill', 'none').attr('stroke', '#64748b').attr('stroke-width', 1.4).attr('stroke-dasharray', '5 4').attr('opacity', 0.7)
-  }
-
-  // spine
-  const spine = d3.line().x((p) => x(p.day)).y((p) => y(p.titer)).curve(d3.curveMonotoneX)
-  g.append('path').datum(traj).attr('d', spine).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2.4).attr('opacity', 0.5 + 0.5 * (m.confidence || 0.7)).attr('stroke-linecap', 'round')
 
   // metabolic-stress heat-lane
   const laneY = base + 6
@@ -249,19 +278,19 @@ function drawRow(root, s, i, ctx) {
   g.append('text').attr('x', plotL - 4).attr('y', laneY + HEAT_H - 1).attr('text-anchor', 'end').attr('class', 'ts-lane-lab').text('压力')
 
   // metabolic threshold event glyphs (earliest crossing of each kind)
-  drawThresholdEvents(g, traj, x, y)
+  drawThresholdEvents(g, traj, x, yv)
 
   // feed-event marks
   const marks = feedMarks(s)
   const feedScale = d3.scaleLinear().domain([0, 0.7]).range([0, 26]).clamp(true)
   const markG = g.append('g')
   marks.forEach((mk) => {
-    const mg = markG.append('g').attr('transform', `translate(${x(mk.day)},${y(mk.titer)})`).style('cursor', isEdit ? 'grab' : 'pointer')
+    const mg = markG.append('g').attr('transform', `translate(${x(mk.day)},${yv(mk)})`).style('cursor', isEdit ? 'grab' : 'pointer')
     if (mk.media_exchange_pct > 0) mg.append('path').attr('d', 'M0,-6 L6,0 L0,6 L-6,0 Z').attr('fill', '#7c3aed').attr('stroke', '#fff').attr('stroke-width', 1)
     if (mk.Feed_Glc > 0) { const h = feedScale(mk.Feed_Glc); mg.append('line').attr('y1', 0).attr('y2', -h).attr('stroke', '#0d9488').attr('stroke-width', 2.4); mg.append('path').attr('transform', `translate(0,${-h})`).attr('d', 'M0,-5 L4,1 L-4,1 Z').attr('fill', '#0d9488') }
     if (mk.Feed_Gln > 0) { const h = feedScale(mk.Feed_Gln * 2.2); mg.append('line').attr('y1', 0).attr('y2', h).attr('stroke', '#db2777').attr('stroke-width', 2.4); mg.append('path').attr('transform', `translate(0,${h})`).attr('d', 'M0,5 L4,-1 L-4,-1 Z').attr('fill', '#db2777') }
     if (mk.sampling) mg.append('circle').attr('r', 3.2).attr('fill', 'none').attr('stroke', '#475569').attr('stroke-width', 1.4)
-    if (isEdit) { mg.on('mouseenter', (ev) => showFeedTip(ev, s, mk)).on('mouseleave', hideTip); attachDrag(mg, s, mk, ctx, y, rowTop) }
+    if (isEdit) { mg.on('mouseenter', (ev) => showFeedTip(ev, s, mk)).on('mouseleave', hideTip); attachDrag(mg, s, mk, ctx, yv) }
   })
 
   // hit area -> comparison cursor + click select (disabled in edit so drag works)
@@ -287,6 +316,36 @@ function drawThresholdEvents(g, traj, x, y) {
   })
 }
 
+function drawDelta(g, s, traj, ctx, geo) {
+  const { yD, base, spineTop, plotL, plotR, x } = geo
+  const color = s.color || '#2563eb'
+  const ref = ctx.ref
+  const zero = yD(0)
+  g.append('line').attr('x1', plotL).attr('x2', plotR).attr('y1', zero).attr('y2', zero).attr('stroke', '#94a3b8').attr('stroke-width', 1).attr('opacity', 0.6)
+  g.append('text').attr('x', plotL - 4).attr('y', zero + 3).attr('text-anchor', 'end').attr('class', 'ts-lane-lab').text(s.id === ref.id ? '基准' : 'Δ')
+  if (s.id === ref.id) return  // baseline row is flat at 0
+  const dpts = traj.map((p, d) => {
+    const r = ref.trajectory[d]
+    const se1 = (p.titer_hi - p.titer_lo) / (2 * 1.645)
+    const se2 = (r.titer_hi - r.titer_lo) / (2 * 1.645)
+    const half = 1.96 * Math.sqrt(se1 * se1 + se2 * se2)
+    const dv = p.titer - r.titer
+    return { day: p.day, dv, lo: dv - half, hi: dv + half }
+  })
+  const ci = d3.area().x((p) => x(p.day)).y0((p) => yD(p.lo)).y1((p) => yD(p.hi)).curve(d3.curveMonotoneX)
+  g.append('path').datum(dpts).attr('d', ci).attr('fill', '#64748b').attr('opacity', 0.14)
+  const safe = String(s.id).replace(/[^a-zA-Z0-9_-]/g, '')
+  const id1 = `tspos-${safe}`, id2 = `tsneg-${safe}`
+  const defs = g.append('defs')
+  defs.append('clipPath').attr('id', id1).append('rect').attr('x', plotL).attr('y', spineTop).attr('width', plotR - plotL).attr('height', Math.max(0, zero - spineTop))
+  defs.append('clipPath').attr('id', id2).append('rect').attr('x', plotL).attr('y', zero).attr('width', plotR - plotL).attr('height', Math.max(0, base - zero))
+  const full = d3.area().x((p) => x(p.day)).y0(zero).y1((p) => yD(p.dv)).curve(d3.curveMonotoneX)
+  g.append('path').datum(dpts).attr('d', full).attr('fill', '#16a34a').attr('opacity', 0.42).attr('clip-path', `url(#${id1})`)
+  g.append('path').datum(dpts).attr('d', full).attr('fill', '#dc2626').attr('opacity', 0.42).attr('clip-path', `url(#${id2})`)
+  const line = d3.line().x((p) => x(p.day)).y((p) => yD(p.dv)).curve(d3.curveMonotoneX)
+  g.append('path').datum(dpts).attr('d', line).attr('fill', 'none').attr('stroke', color).attr('stroke-width', 2).attr('opacity', 0.92)
+}
+
 function drawGhostOverlay(root, strategies, x) {
   if (!props.selectedId) return
   const sel = strategies.find((s) => s.id === props.selectedId)
@@ -307,7 +366,7 @@ function updateCursor(ev) {
   cursorLayer.append('line').attr('x1', cctx.x(day)).attr('x2', cctx.x(day)).attr('y1', cctx.plotTop).attr('y2', cctx.plotBot).attr('stroke', '#0f172a').attr('stroke-width', 1).attr('opacity', 0.45)
   layouts.forEach((L) => {
     const p = L.s.trajectory[day]
-    cursorLayer.append('circle').attr('cx', cctx.x(day)).attr('cy', L.y(p.titer)).attr('r', 3).attr('fill', L.s.color).attr('stroke', '#fff').attr('stroke-width', 1)
+    cursorLayer.append('circle').attr('cx', cctx.x(day)).attr('cy', L.yv(p)).attr('r', 3).attr('fill', L.s.color).attr('stroke', '#fff').attr('stroke-width', 1)
   })
   const rows = layouts.map((L) => ({ id: L.s.id, name: L.s.name, color: L.s.color, p: L.s.trajectory[day] }))
     .sort((a, b) => b.p.titer - a.p.titer)
@@ -364,7 +423,7 @@ function attachDrag(mg, s, mk, ctx, y) {
     .on('start', function () { d3.select(this).style('cursor', 'grabbing'); hideTip() })
     .on('drag', function (ev) {
       const day = Math.max(1, Math.min(horizon, Math.round(x.invert(ev.x)))); mk._day = day
-      mk._glcDelta = -(ev.y - y(mk.titer)) * 0.006
+      mk._glcDelta = -(ev.y - y(mk)) * 0.006
       d3.select(this).attr('transform', `translate(${x(day)},${ev.y})`)
     })
     .on('end', function () {
@@ -408,6 +467,14 @@ svg { display: block; width: 100%; font-family: inherit; }
 .ts-legend .mk.warn { color: #dc2626; }
 .ts-legend .mk.lead { color: #a855f7; }
 
+.ts-controls { display: flex; align-items: center; gap: 8px; padding: 0 10px 6px; font-size: 11.5px; color: #475569; }
+.ts-controls .cl { color: #94a3b8; }
+.ts-controls .seg { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 7px; overflow: hidden; }
+.ts-controls .seg button { border: none; background: #fff; color: #475569; font-size: 11px; padding: 3px 10px; cursor: pointer; border-right: 1px solid #e2e8f0; }
+.ts-controls .seg button:last-child { border-right: none; }
+.ts-controls .seg button.on { background: #2563eb; color: #fff; font-weight: 600; }
+.ts-controls .ch { color: #94a3b8; }
+.ts-controls .ch b { color: #475569; }
 .ts-insights { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 10px 8px; }
 .ts-insights .ins { font-size: 11.5px; padding: 2px 9px; border-radius: 10px; }
 .ts-insights .ins::before { content: '💡 '; }
