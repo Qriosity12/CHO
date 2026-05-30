@@ -34,7 +34,7 @@
       <div class="centercol">
         <section class="panel hero" ref="heroPanel">
           <div class="phead">策略对比 · 两周产量预测<span class="hint">点选任一策略联动全局 · 点 ✎ 后拖动补料点做 What-if</span></div>
-          <TiterStrip :data="displayData" :selected-id="selectedId" :edit-id="editId"
+          <TiterStrip :data="displayData" :selected-id="selectedId" :edit-id="editId" :goal="ctx.titer_goal || 0"
             @select="onSelect" @enter-edit="onEnterEdit" @feed-edit="onFeedEdit" />
         </section>
         <section class="panel film">
